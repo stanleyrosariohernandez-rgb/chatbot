@@ -1,0 +1,20 @@
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #080d18;
+}
+
+button,
+input {
+  font-family: inherit;
+}
+
