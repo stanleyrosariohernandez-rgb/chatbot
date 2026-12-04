@@ -1,8 +1,10 @@
 
 import "dotenv/config";
 
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://localhost:11434";
-const MODELO = process.env.OLLAMA_CHAT_MODEL || "qwen2.5:1.5b-instruct";
+const API_KEY = process.env.GEMINI_API_KEY;
+const MODELO = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+
+const URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`;
 
 export async function generarRespuesta(pregunta, fragmentos) {
   if (!fragmentos || fragmentos.length === 0) {
@@ -13,6 +15,10 @@ export async function generarRespuesta(pregunta, fragmentos) {
     };
   }
 
+  if (!API_KEY) {
+    throw new Error("No se encontró la variable GEMINI_API_KEY.");
+  }
+
   const contexto = fragmentos
     .map(
       (fragmento) =>
@@ -20,66 +26,97 @@ export async function generarRespuesta(pregunta, fragmentos) {
     )
     .join("\n\n");
 
-  const respuesta = await fetch(`${OLLAMA_URL}/api/chat`, {
+  const instrucciones = `
+Eres UASD Estatuto AI, un asistente especializado en el Estatuto Orgánico de la UASD.
+
+Tus instrucciones:
+- Responde siempre en español.
+- Utiliza un lenguaje claro, breve y académico.
+- Utiliza exclusivamente el contexto proporcionado.
+- No inventes información ni atribuciones.
+- Identifica correctamente los organismos universitarios.
+- Si falta información, indícalo claramente.
+- Menciona los artículos cuando estén identificados en el contexto.
+- Si la pregunta no está relacionada con el Estatuto, explica brevemente tu función.
+`;
+
+  const inicio = Date.now();
+
+  const respuesta = await fetch(URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "x-goog-api-key": API_KEY,
     },
     body: JSON.stringify({
-      model: MODELO,
-      stream: false,
-      keep_alive: "30m",
-      options: {
-  temperature: 0.2,
-  num_predict: 140,
-  num_ctx: 2048,
-},
-      messages: [
-        {
-          role: "system",
-          content:
-            "Eres UASD Estatuto AI, un asistente especializado en el Estatuto Orgánico de la UASD. Responde en español, de forma clara, breve y académica. Utiliza exclusivamente el contexto proporcionado. No inventes información ni atribuciones. Identifica correctamente los organismos universitarios. Si falta información, indícalo. Menciona los artículos cuando estén identificados en el contexto. Si la pregunta no está relacionada con el Estatuto, explica brevemente tu función.",
-        },
+      systemInstruction: {
+        parts: [
+          {
+            text: instrucciones,
+          },
+        ],
+      },
+      contents: [
         {
           role: "user",
-          content: `PREGUNTA:\n${pregunta}\n\nCONTEXTO DEL ESTATUTO:\n${contexto}`,
+          parts: [
+            {
+              text: `PREGUNTA:
+${pregunta}
+
+CONTEXTO DEL ESTATUTO:
+${contexto}`,
+            },
+          ],
         },
       ],
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 400,
+      },
     }),
   });
 
   if (!respuesta.ok) {
-    throw new Error(
-      `Error generando respuesta: ${await respuesta.text()}`
-    );
+    const error = await respuesta.text();
+    throw new Error(`Error de Gemini: ${error}`);
   }
 
   const datos = await respuesta.json();
-  console.log("\n--- RENDIMIENTO OLLAMA ---");
-console.log(
-  "Carga del modelo:",
-  (datos.load_duration / 1e9).toFixed(2),
-  "segundos"
-);
-console.log(
-  "Procesamiento del contexto:",
-  (datos.prompt_eval_duration / 1e9).toFixed(2),
-  "segundos"
-);
-console.log(
-  "Generación de respuesta:",
-  (datos.eval_duration / 1e9).toFixed(2),
-  "segundos"
-);
-console.log("Tokens de entrada:", datos.prompt_eval_count);
-console.log("Tokens generados:", datos.eval_count);
-console.log("---------------------------\n");
+
+  const textoGenerado =
+    datos.candidates?.[0]?.content?.parts
+      ?.map((parte) => parte.text || "")
+      .join("")
+      .trim();
+
+  if (!textoGenerado) {
+    throw new Error(
+      "Gemini no generó una respuesta válida."
+    );
+  }
+
+  const tiempoTotal = ((Date.now() - inicio) / 1000).toFixed(2);
+
+  console.log("\n--- RENDIMIENTO GEMINI ---");
+  console.log("Modelo:", MODELO);
+  console.log("Tiempo total:", tiempoTotal, "segundos");
+  console.log(
+    "Tokens de entrada:",
+    datos.usageMetadata?.promptTokenCount ?? "No disponible"
+  );
+  console.log(
+    "Tokens generados:",
+    datos.usageMetadata?.candidatesTokenCount ?? "No disponible"
+  );
+  console.log("--------------------------\n");
 
   return {
-    respuesta: datos.message.content,
+    respuesta: textoGenerado,
     fuentes: fragmentos.map((fragmento) => ({
       pagina: fragmento.pagina,
       similitud: Number(fragmento.similitud.toFixed(3)),
     })),
   };
 }
+
