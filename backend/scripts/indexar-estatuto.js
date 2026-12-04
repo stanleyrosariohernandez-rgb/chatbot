@@ -15,6 +15,12 @@ const API_KEY = process.env.GEMINI_API_KEY;
 const MODELO = "gemini-embedding-001";
 const DIMENSIONES = 768;
 const TAMANO_LOTE = 20;
+const ESPERA_ENTRE_LOTES = 20000;
+const MAX_REINTENTOS = 5;
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function dividirEnFragmentos(texto, pagina) {
   const fragmentos = [];
@@ -46,53 +52,67 @@ async function obtenerEmbeddings(textos) {
     throw new Error("No se encontró la variable GEMINI_API_KEY.");
   }
 
-  const respuesta = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:batchEmbedContents`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": API_KEY
-      },
-      body: JSON.stringify({
-        requests: textos.map((texto) => ({
-          model: `models/${MODELO}`,
-          content: {
-            parts: [
-              {
-                text: texto
-              }
-            ]
-          },
-          taskType: "RETRIEVAL_DOCUMENT",
-          outputDimensionality: DIMENSIONES
-        }))
-      })
-    }
-  );
-
-  if (!respuesta.ok) {
-    const error = await respuesta.text();
-    throw new Error(`Error de Gemini: ${error}`);
-  }
-
-  const datos = await respuesta.json();
-
-  if (!datos.embeddings || datos.embeddings.length !== textos.length) {
-    throw new Error(
-      "La cantidad de embeddings no coincide con los textos enviados."
+  for (let intento = 1; intento <= MAX_REINTENTOS; intento++) {
+    const respuesta = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:batchEmbedContents`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": API_KEY
+        },
+        body: JSON.stringify({
+          requests: textos.map((texto) => ({
+            model: `models/${MODELO}`,
+            content: {
+              parts: [{ text: texto }]
+            },
+            taskType: "RETRIEVAL_DOCUMENT",
+            outputDimensionality: DIMENSIONES
+          }))
+        })
+      }
     );
-  }
 
-  return datos.embeddings.map((elemento) => {
-    const valores = elemento.values;
+    if (respuesta.ok) {
+      const datos = await respuesta.json();
 
-    if (!valores || valores.length !== DIMENSIONES) {
-      throw new Error("Gemini devolvió un embedding con dimensiones incorrectas.");
+      if (!datos.embeddings || datos.embeddings.length !== textos.length) {
+        throw new Error(
+          "La cantidad de embeddings no coincide con los textos enviados."
+        );
+      }
+
+      return datos.embeddings.map((elemento) => {
+        const valores = elemento.values;
+
+        if (!valores || valores.length !== DIMENSIONES) {
+          throw new Error(
+            "Gemini devolvió un embedding con dimensiones incorrectas."
+          );
+        }
+
+        return valores;
+      });
     }
 
-    return valores;
-  });
+    const error = await respuesta.text();
+
+    if (respuesta.status === 429 && intento < MAX_REINTENTOS) {
+      const espera = intento * 20000;
+
+      console.log(
+        `Límite de Gemini alcanzado. Reintento ${intento}/${MAX_REINTENTOS - 1} en ${espera / 1000} segundos.`
+      );
+
+      await esperar(espera);
+      continue;
+    }
+
+    throw new Error(`Error de Gemini (${respuesta.status}): ${error}`);
+  }
+
+  throw new Error("No se pudieron obtener los embeddings después de varios intentos.");
 }
 
 async function indexarEstatuto() {
@@ -163,6 +183,11 @@ async function indexarEstatuto() {
       console.log(
         `Procesados ${resultados.length} de ${fragmentos.length} fragmentos.`
       );
+
+      if (i + TAMANO_LOTE < fragmentos.length) {
+        console.log("Esperando 20 segundos antes del siguiente lote...");
+        await esperar(ESPERA_ENTRE_LOTES);
+      }
     }
 
     await fs.writeFile(
@@ -185,5 +210,6 @@ async function indexarEstatuto() {
 }
 
 indexarEstatuto();
+
 
 
