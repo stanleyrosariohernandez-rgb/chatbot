@@ -11,8 +11,10 @@ const __dirname = path.dirname(__filename);
 const PDF_PATH = path.join(__dirname, "../knowledge/estatuto-uasd.pdf");
 const INDEX_PATH = path.join(__dirname, "../knowledge/estatuto-index.json");
 
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://localhost:11434";
-const MODELO = process.env.OLLAMA_EMBED_MODEL || "nomic-embed-text";
+const API_KEY = process.env.GEMINI_API_KEY;
+const MODELO = "gemini-embedding-001";
+const DIMENSIONES = 768;
+const TAMANO_LOTE = 20;
 
 function dividirEnFragmentos(texto, pagina) {
   const fragmentos = [];
@@ -22,10 +24,15 @@ function dividirEnFragmentos(texto, pagina) {
 
   while (inicio < texto.length) {
     const fin = inicio + tamano;
-    const contenido = texto.slice(inicio, fin).replace(/\s+/g, " ").trim();
+    const contenido = texto.slice(inicio, fin)
+      .replace(/\s+/g, " ")
+      .trim();
 
     if (contenido.length > 80) {
-      fragmentos.push({ pagina, texto: contenido });
+      fragmentos.push({
+        pagina,
+        texto: contenido
+      });
     }
 
     inicio += tamano - solapamiento;
@@ -35,43 +42,83 @@ function dividirEnFragmentos(texto, pagina) {
 }
 
 async function obtenerEmbeddings(textos) {
-  const respuesta = await fetch(`${OLLAMA_URL}/api/embed`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: MODELO,
-      input: textos,
-    }),
-  });
+  if (!API_KEY) {
+    throw new Error("No se encontró la variable GEMINI_API_KEY.");
+  }
+
+  const respuesta = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:batchEmbedContents`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": API_KEY
+      },
+      body: JSON.stringify({
+        requests: textos.map((texto) => ({
+          model: `models/${MODELO}`,
+          content: {
+            parts: [
+              {
+                text: texto
+              }
+            ]
+          },
+          taskType: "RETRIEVAL_DOCUMENT",
+          outputDimensionality: DIMENSIONES
+        }))
+      })
+    }
+  );
 
   if (!respuesta.ok) {
     const error = await respuesta.text();
-    throw new Error(`Error de Ollama: ${error}`);
+    throw new Error(`Error de Gemini: ${error}`);
   }
 
   const datos = await respuesta.json();
-  return datos.embeddings;
+
+  if (!datos.embeddings || datos.embeddings.length !== textos.length) {
+    throw new Error(
+      "La cantidad de embeddings no coincide con los textos enviados."
+    );
+  }
+
+  return datos.embeddings.map((elemento) => {
+    const valores = elemento.values;
+
+    if (!valores || valores.length !== DIMENSIONES) {
+      throw new Error("Gemini devolvió un embedding con dimensiones incorrectas.");
+    }
+
+    return valores;
+  });
 }
 
 async function indexarEstatuto() {
   try {
     console.log("Iniciando procesamiento del Estatuto...");
 
+    if (!API_KEY) {
+      throw new Error("Configura GEMINI_API_KEY antes de indexar.");
+    }
+
     await fs.access(PDF_PATH);
 
     const archivo = await fs.readFile(PDF_PATH);
+
     const documento = await pdfParse(archivo, {
-  pagerender: async (pagina) => {
-    const contenido = await pagina.getTextContent();
+      pagerender: async (pagina) => {
+        const contenido = await pagina.getTextContent();
 
-    const texto = contenido.items
-      .map((elemento) => elemento.str)
-      .join(" ");
+        const texto = contenido.items
+          .map((elemento) => elemento.str)
+          .join(" ");
 
-    // Separador para identificar el final de cada página.
-    return texto + "\f";
-  },
-});
+        return texto + "\f";
+      }
+    });
+
     console.log("PDF leído correctamente.");
     console.log("Páginas detectadas:", documento.numpages);
 
@@ -80,7 +127,9 @@ async function indexarEstatuto() {
 
     paginas.forEach((texto, indice) => {
       if (texto.trim().length > 0) {
-        fragmentos.push(...dividirEnFragmentos(texto, indice + 1));
+        fragmentos.push(
+          ...dividirEnFragmentos(texto, indice + 1)
+        );
       }
     });
 
@@ -89,36 +138,43 @@ async function indexarEstatuto() {
     }
 
     console.log("Fragmentos generados:", fragmentos.length);
-    console.log("Generando embeddings con Ollama...");
+    console.log("Modelo de embeddings:", MODELO);
+    console.log("Dimensiones:", DIMENSIONES);
+    console.log("Generando embeddings con Gemini...");
 
     const resultados = [];
 
-    for (let i = 0; i < fragmentos.length; i += 20) {
-      const grupo = fragmentos.slice(i, i + 20);
+    for (let i = 0; i < fragmentos.length; i += TAMANO_LOTE) {
+      const grupo = fragmentos.slice(i, i + TAMANO_LOTE);
+
       const embeddings = await obtenerEmbeddings(
         grupo.map((fragmento) => fragmento.texto)
       );
-
-      if (embeddings.length !== grupo.length) {
-        throw new Error("La cantidad de embeddings no coincide con los fragmentos.");
-      }
 
       grupo.forEach((fragmento, indice) => {
         resultados.push({
           id: resultados.length + 1,
           pagina: fragmento.pagina,
           texto: fragmento.texto,
-          embedding: embeddings[indice],
+          embedding: embeddings[indice]
         });
       });
 
-      console.log(`Procesados ${resultados.length} de ${fragmentos.length} fragmentos.`);
+      console.log(
+        `Procesados ${resultados.length} de ${fragmentos.length} fragmentos.`
+      );
     }
 
-    await fs.writeFile(INDEX_PATH, JSON.stringify(resultados), "utf8");
+    await fs.writeFile(
+      INDEX_PATH,
+      JSON.stringify(resultados),
+      "utf8"
+    );
 
     console.log("\n¡Indexación completada!");
     console.log("Total de fragmentos:", resultados.length);
+    console.log("Modelo utilizado:", MODELO);
+    console.log("Dimensiones:", DIMENSIONES);
     console.log("Archivo creado:", INDEX_PATH);
 
   } catch (error) {
@@ -129,4 +185,5 @@ async function indexarEstatuto() {
 }
 
 indexarEstatuto();
+
 
