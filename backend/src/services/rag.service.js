@@ -12,8 +12,9 @@ const INDEX_PATH = path.join(
   "../../knowledge/estatuto-index.json"
 );
 
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://localhost:11434";
-const MODELO = process.env.OLLAMA_EMBED_MODEL || "nomic-embed-text";
+const API_KEY = process.env.GEMINI_API_KEY;
+const MODELO_EMBEDDING = "gemini-embedding-001";
+const DIMENSIONES = 768;
 
 let indice = null;
 
@@ -26,7 +27,54 @@ async function cargarIndice() {
   return indice;
 }
 
+async function generarEmbedding(pregunta) {
+  if (!API_KEY) {
+    throw new Error("No se encontró la variable GEMINI_API_KEY.");
+  }
+
+  const respuesta = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODELO_EMBEDDING}:embedContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": API_KEY,
+      },
+      body: JSON.stringify({
+        model: `models/${MODELO_EMBEDDING}`,
+        content: {
+          parts: [
+            {
+              text: pregunta,
+            },
+          ],
+        },
+        taskType: "RETRIEVAL_QUERY",
+        outputDimensionality: DIMENSIONES,
+      }),
+    }
+  );
+
+  if (!respuesta.ok) {
+    throw new Error(
+      `Error generando embedding con Gemini: ${await respuesta.text()}`
+    );
+  }
+
+  const datos = await respuesta.json();
+
+  if (!datos.embedding?.values) {
+    throw new Error("Gemini no devolvió un embedding válido.");
+  }
+
+  return datos.embedding.values;
+}
+
 function calcularSimilitud(vectorA, vectorB) {
+  if (vectorA.length !== vectorB.length) {
+    return 0;
+  }
+
   let producto = 0;
   let magnitudA = 0;
   let magnitudB = 0;
@@ -46,7 +94,7 @@ function calcularSimilitud(vectorA, vectorB) {
 
 function obtenerArticulo(numero, documentos) {
   const ordenados = [...documentos].sort((a, b) => a.id - b.id);
-const patronArticulo = /ART[IÍ]CULO\s+(\d+)/gi;
+  const patronArticulo = /ART[IÍ]CULO\s+(\d+)/gi;
 
   // Buscar el artículo incluso si aparece en medio de un fragmento.
   const inicio = ordenados.findIndex((documento) => {
@@ -63,7 +111,6 @@ const patronArticulo = /ART[IÍ]CULO\s+(\d+)/gi;
     let texto = ordenados[i].texto;
 
     if (i === inicio) {
-      // El artículo puede comenzar después de otro artículo.
       const coincidencias = [...texto.matchAll(patronArticulo)];
 
       const coincidencia = coincidencias.find(
@@ -74,7 +121,6 @@ const patronArticulo = /ART[IÍ]CULO\s+(\d+)/gi;
 
       texto = texto.slice(coincidencia.index);
     } else {
-      // Detenerse cuando comience un artículo diferente.
       const siguienteArticulo = texto.match(patronArticulo);
 
       if (siguienteArticulo) break;
@@ -90,29 +136,24 @@ const patronArticulo = /ART[IÍ]CULO\s+(\d+)/gi;
   return articulo;
 }
 
-
 export async function buscarContexto(pregunta) {
   const documentos = await cargarIndice();
 
-  const respuesta = await fetch(`${OLLAMA_URL}/api/embed`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODELO,
-      input: pregunta,
-    }),
-  });
+  // Generar el embedding de la pregunta utilizando Gemini.
+  const vectorPregunta = await generarEmbedding(pregunta);
 
-  if (!respuesta.ok) {
+  // Comprobar que los embeddings almacenados sean compatibles.
+  if (
+    documentos.some(
+      (documento) =>
+        !documento.embedding ||
+        documento.embedding.length !== DIMENSIONES
+    )
+  ) {
     throw new Error(
-      `Error generando embedding: ${await respuesta.text()}`
+      "El índice del Estatuto no tiene embeddings compatibles con Gemini. Ejecuta nuevamente el indexador."
     );
   }
-
-  const datos = await respuesta.json();
-  const vectorPregunta = datos.embeddings[0];
 
   const resultados = documentos.map((documento) => ({
     ...documento,
@@ -149,3 +190,4 @@ export async function buscarContexto(pregunta) {
 
   return relevantes;
 }
+
