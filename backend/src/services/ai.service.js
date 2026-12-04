@@ -6,6 +6,72 @@ const MODELO = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 const URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`;
 
+const MAX_REINTENTOS = 3;
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function consultarGemini(body) {
+  for (let intento = 0; intento <= MAX_REINTENTOS; intento++) {
+    try {
+      const respuesta = await fetch(URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": API_KEY,
+        },
+        body: JSON.stringify(body),
+      });
+
+      if (respuesta.ok) {
+        return await respuesta.json();
+      }
+
+      const error = await respuesta.text();
+
+      const erroresTemporales = [429, 500, 502, 503, 504];
+
+      if (
+        erroresTemporales.includes(respuesta.status) &&
+        intento < MAX_REINTENTOS
+      ) {
+        const espera = Math.pow(2, intento + 1) * 2000;
+
+        console.log(
+          `Gemini respondió ${respuesta.status}. Reintento ${
+            intento + 1
+          } de ${MAX_REINTENTOS} en ${espera / 1000} segundos.`
+        );
+
+        await esperar(espera);
+        continue;
+      }
+
+      throw new Error(`Error de Gemini (${respuesta.status}): ${error}`);
+    } catch (error) {
+      if (
+        error.message.startsWith("Error de Gemini") ||
+        intento >= MAX_REINTENTOS
+      ) {
+        throw error;
+      }
+
+      const espera = Math.pow(2, intento + 1) * 2000;
+
+      console.log(
+        `Error de conexión con Gemini. Reintento ${
+          intento + 1
+        } de ${MAX_REINTENTOS} en ${espera / 1000} segundos.`
+      );
+
+      await esperar(espera);
+    }
+  }
+
+  throw new Error("No fue posible obtener una respuesta de Gemini.");
+}
+
 export async function generarRespuesta(pregunta, fragmentos) {
   if (!fragmentos || fragmentos.length === 0) {
     return {
@@ -42,47 +108,33 @@ Tus instrucciones:
 
   const inicio = Date.now();
 
-  const respuesta = await fetch(URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": API_KEY,
+  const datos = await consultarGemini({
+    systemInstruction: {
+      parts: [
+        {
+          text: instrucciones,
+        },
+      ],
     },
-    body: JSON.stringify({
-      systemInstruction: {
+    contents: [
+      {
+        role: "user",
         parts: [
           {
-            text: instrucciones,
-          },
-        ],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: `PREGUNTA:
+            text: `PREGUNTA:
 ${pregunta}
 
 CONTEXTO DEL ESTATUTO:
 ${contexto}`,
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 400,
+          },
+        ],
       },
-    }),
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 400,
+    },
   });
-
-  if (!respuesta.ok) {
-    const error = await respuesta.text();
-    throw new Error(`Error de Gemini: ${error}`);
-  }
-
-  const datos = await respuesta.json();
 
   const textoGenerado =
     datos.candidates?.[0]?.content?.parts
@@ -91,9 +143,7 @@ ${contexto}`,
       .trim();
 
   if (!textoGenerado) {
-    throw new Error(
-      "Gemini no generó una respuesta válida."
-    );
+    throw new Error("Gemini no generó una respuesta válida.");
   }
 
   const tiempoTotal = ((Date.now() - inicio) / 1000).toFixed(2);
