@@ -1,13 +1,18 @@
+
 {
   "name": "chatbot-estatuto-uasd-backend",
   "version": "1.0.0",
   "description": "Backend del chatbot del Estatuto Orgánico de la UASD",
   "type": "module",
   "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "indexar": "node scripts/indexar-estatuto.js"
+    "indexar": "node scripts/indexar-estatuto.js",
+    "build": "npm run indexar"
   },
   "dependencies": {
     "cors": "^2.8.5",
